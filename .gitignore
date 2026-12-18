@@ -1,0 +1,19 @@
+# 一键启动脚本创建的虚拟环境
+.venv/
+venv/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 自测输出的截图
+*_shots*/
+selftest_out/
+
+# 编辑器 / 系统文件
+.vscode/
+.idea/
+.kiro/
+Thumbs.db
+desktop.ini
+.DS_Store
