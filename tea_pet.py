@@ -12,7 +12,7 @@ from PySide6.QtCore import Qt, QTimer, QPointF, QRectF, QLockFile
 from PySide6.QtGui import (QPainter, QColor, QPainterPath, QPen, QBrush, QLinearGradient,
                            QRadialGradient, QFont, QCursor, QIcon, QPixmap, QAction,
                            QTransform, QFontMetricsF)
-from PySide6.QtWidgets import QApplication, QWidget, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QWidget, QMenu, QSystemTrayIcon, QMessageBox
 
 try:
     import winreg
@@ -63,7 +63,27 @@ LEVELS = [(0, "暴躁小鳄"), (30, "火大鳄鱼"), (100, "怒气冲冲"),
           (250, "一点就炸"), (500, "火爆鳄王"), (1000, "怒发冲冠大鳄神")]
 
 # 被茶水浇到时只会说这两句
-ANGRY_LINES = ["你大地球", "你一天没正事干了吗，滚去打工"]
+ANGRY_LINES = [
+    "你大地球", "你一天没正事干了吗，滚去打工",
+    # 嫌你闲
+    "闲得发慌就去数数你工资条上有几个零，别来烦我",
+    "你的待办清单是在冬眠吗",
+    "你这手速，不去送外卖可惜了",
+    "你领导知道你在摸鱼吗",
+    "周报写完了吗，就来浇我",
+    "你的 KPI 是浇鳄鱼吗",
+    "有这功夫不如去喝杯水，补补脑子",
+    "你是不是把「下班」当成了「开始骚扰鳄鱼」",
+    # 阴阳怪气
+    "好手法，下次别浇了",
+    "你真行，浇得我都不好意思生气了，才怪",
+    "谢谢啊，我正愁没人给我洗澡",
+    "你这泡茶的水平，也就配浇鳄鱼",
+    "浇完了吗？没完我再站会儿，你慢慢来",
+    "真是辛苦你了，这么闲还这么勤快",
+    "你对我的关心，我收到了，请你收回去",
+    "还挺有创意，就是创意用错了地方",
+]
 POKE_LINES = ["戳什么戳！", "哼！", "别碰我，我正烦着呢", "看什么看"]
 IDLE_LINES = ["哼，这茶桌是我的地盘", "看什么看", "今天也是想咬人的一天", "走走走，别挡路",
               "我才没有在散步，我在巡逻", "这盖碗放这儿碍事"]
@@ -210,6 +230,7 @@ class TeaPet(QWidget):
         self.steam_acc = 0.0
         self.rage = 0.0                  # 0..1 的怒气强度，随时间平滑变化
         self.drink_k = 0.0               # 0..1 低头喝茶的幅度
+        self.evolve_start = -9.0         # 最近一次升级（进化）的时刻
 
         # 盖碗
         self.tea = None
@@ -381,6 +402,9 @@ class TeaPet(QWidget):
         a = QAction("茶况 / 养成", m)
         a.triggered.connect(self.report)
         m.addAction(a)
+        a = QAction("重置鳄鱼等级", m)
+        a.triggered.connect(lambda _=False: self.reset_level())
+        m.addAction(a)
         m.addSeparator()
         a = QAction(f"喝水提醒（每 {REMIND_MIN} 分钟）", m)
         a.setCheckable(True)
@@ -400,6 +424,27 @@ class TeaPet(QWidget):
         a.triggered.connect(self.quit_app)
         m.addAction(a)
         m.exec(QCursor.pos())
+
+    def reset_level(self, confirm=True):
+        """把鳄鱼的经验清零，回到 Lv1。会二次确认，因为无法撤销。"""
+        if confirm:
+            lv, title = self.level()
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("重置鳄鱼等级")
+            box.setText(f"当前是 Lv{lv}「{title}」，累计经验 {int(self.xp)}。\n重置后回到 Lv1，经验清零，无法恢复。确定吗？")
+            yes = box.addButton("确定重置", QMessageBox.DestructiveRole)
+            cancel = box.addButton("取消", QMessageBox.RejectRole)
+            box.setDefaultButton(cancel)
+            box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+            box.exec()
+            if box.clickedButton() is not yes:
+                return
+        self.xp = 0.0
+        self.evolve_start = -9.0
+        self.save_state()
+        self.say("等级清零了？行，你给我等着", 4, angry=True)
+        self.burst_sparks(self.px, QY - 80, 12)
 
     def set_reminder(self, on):
         self.reminder_on = on
@@ -444,8 +489,9 @@ class TeaPet(QWidget):
         self.xp += v
         lv, title = self.level()
         if lv > before:
+            self.evolve_start = self.now           # 触发进化闪光和弹跳
             self.say(f"升级了，现在是「{title}」，哼", 4.5)
-            self.burst_sparks(self.px, QY - 110, 18)
+            self.burst_sparks(self.px, QY - 110, 30)
 
     def strength_desc(self):
         s = self.strength
@@ -498,11 +544,17 @@ class TeaPet(QWidget):
     def croc_to_local(self, x, y):
         """世界坐标 -> 鳄鱼自身坐标（朝右为 +x，脚底为原点）。"""
         sg = 1.0 if self.face >= 0 else -1.0
-        return (x - self.px) / (sg * CS), (y - (QY - self.jump_offset())) / CS
+        cs = self.cs()
+        return (x - self.px) / (sg * cs), (y - (QY - self.jump_offset())) / cs
 
     def croc_to_world(self, lx, ly):
         sg = 1.0 if self.face >= 0 else -1.0
-        return self.px + sg * CS * lx, QY - self.jump_offset() + CS * ly
+        cs = self.cs()
+        return self.px + sg * cs * lx, QY - self.jump_offset() + cs * ly
+
+    def cs(self):
+        """鳄鱼当前大小：等级越高，体型越大。"""
+        return CS * (1 + 0.03 * (self.level()[0] - 1))
 
     def pet_hit(self, x, y):
         lx, ly = self.croc_to_local(x, y)
@@ -1390,6 +1442,10 @@ class TeaPet(QWidget):
         walking = self.speed > 4
         jump = self.jump_offset()
         ph = self.walk_phase
+        lv = self.level()[0]
+        cs = self.cs()
+        et = now - self.evolve_start
+        pop = 1.0 + 0.14 * math.sin(math.pi * clamp(et / 0.7)) if et < 0.7 else 1.0
 
         body_c = QColor(*CROC["body"])
         dark_c = QColor(*CROC["dark"])
@@ -1423,12 +1479,18 @@ class TeaPet(QWidget):
             path.closeSubpath()
             return path
 
+        spike_c = QColor(196, 52, 44) if lv >= 3 else dark_c       # Lv3 起背棘变成红色大尖刺
+        spike_k = 1.35 if lv >= 3 else 1.0
+        gold_c = QColor(250, 200, 56)
+        gold_n = {4: 1, 5: 2, 6: 4}.get(lv, 0)                    # 金牙数量
+
         def spike(x, y, s, ang):
+            s = s * spike_k
             p.save()
             p.translate(x, y)
             p.rotate(ang)
             p.setPen(QPen(lc, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            p.setBrush(dark_c)
+            p.setBrush(spike_c)
             p.drawPath(poly([(-s, 2), (0, -s * 1.5), (s, 2)]))
             p.restore()
 
@@ -1466,8 +1528,51 @@ class TeaPet(QWidget):
         br = math.sin(now * 2.4)
         p.save()
         p.translate(self.px + shake, QY - jump - bob)
-        p.scale(sx * CS, CS)
+        p.scale(sx * cs * pop, cs * pop)
         p.scale(1 - 0.008 * br, 1 + 0.012 * br)
+
+        # ---- 光环（Lv5 橙红、Lv6 金色）与升级闪光
+        if lv >= 5:
+            big = lv >= 6
+            g = QRadialGradient(QPointF(0, -60), 100 if big else 85)
+            a0 = int((95 + 25 * math.sin(now * 3)) if big else 55)
+            col = (255, 196, 64) if big else (255, 110, 50)
+            g.setColorAt(0, QColor(*col, a0))
+            g.setColorAt(1, QColor(*col, 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(g)
+            p.drawEllipse(QPointF(0, -60), 100 if big else 85, 100 if big else 85)
+            if big:
+                for i in range(6):          # 绕身旋转的金星
+                    a = now * 0.9 + i * TAU / 6
+                    p.save()
+                    p.translate(78 * math.cos(a), -62 + 58 * math.sin(a))
+                    p.rotate(now * 120 + i * 40)
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(255, 224, 110, 220))
+                    p.drawPath(star_path(3.6 + 1.2 * math.sin(now * 5 + i)))
+                    p.restore()
+        if et < 1.4:
+            fa = 1 - et / 1.4
+            g = QRadialGradient(QPointF(0, -60), 130)
+            g.setColorAt(0, QColor(255, 250, 220, int(210 * fa)))
+            g.setColorAt(1, QColor(255, 220, 120, 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(g)
+            p.drawEllipse(QPointF(0, -60), 130, 130)
+
+        # ---- Lv5 起的披风（在身体后面飘动，走得越快飘得越远）
+        if lv >= 5:
+            flow = 6 + min(self.speed, 60) * 0.35
+            w = math.sin(now * 4) * 3
+            cape = QPainterPath(QPointF(-2, -86))
+            cape.quadTo(QPointF(-44 - flow, -74), QPointF(-56 - flow, -12 + w))
+            cape.quadTo(QPointF(-30 - flow * 0.6, -24 + w * 0.5), QPointF(-8, -20))
+            cape.quadTo(QPointF(2, -48), QPointF(6, -80))
+            cape.closeSubpath()
+            p.setPen(QPen(gold_c if lv >= 6 else lc, 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(QColor(176, 30, 40) if lv >= 6 else QColor(186, 40, 46))
+            p.drawPath(cape)
 
         # ---- 远侧的腿、手臂
         leg(-10, ph + math.pi, dark_c)
@@ -1486,6 +1591,25 @@ class TeaPet(QWidget):
         for x, y, r in tail[1:5]:
             spike(x, y - r + 1, 3.6, -8)
         blob([("e", x, y, r, r * 0.92) for x, y, r in tail], body_c)
+
+        # ---- Lv4 起：背上燃着怒火，越生气烧得越旺
+        if lv >= 4:
+            fa = 0.55 + 0.45 * rage
+            for i, a in enumerate((140, 160, 180, 200, 220, 240, 260)[:{4: 4, 5: 5}.get(lv, 7)]):
+                ar = math.radians(a)
+                fx, fy = 29 * math.cos(ar), -52 + 33 * math.sin(ar)
+                fs = 10 + (3 if lv >= 6 else 0)
+                h = fs * (1.3 + 0.4 * math.sin(now * 13 + i * 1.7))
+                for sc, col in ((1.0, (255, 112, 28)), (0.55, (255, 214, 80))):
+                    path = QPainterPath(QPointF(fx - fs * sc * 0.55, fy))
+                    path.quadTo(QPointF(fx - fs * sc * 0.7, fy - h * sc * 0.6),
+                                QPointF(fx + math.sin(now * 9 + i) * fs * 0.25, fy - h * sc * 1.7))
+                    path.quadTo(QPointF(fx + fs * sc * 0.7, fy - h * sc * 0.6),
+                                QPointF(fx + fs * sc * 0.55, fy))
+                    path.closeSubpath()
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(*col, int(215 * fa)))
+                    p.drawPath(path)
 
         # ---- 背棘 + 身体
         for a in (150, 175, 200, 225, 250):
@@ -1553,8 +1677,8 @@ class TeaPet(QWidget):
         blob([("e", 0, 0, 26, 22), ("r", QRectF(6, -15, 58, 19), 9.5),
               ("e", 2, -21, 11.5, 11.5), ("e", 21, -22, 11.5, 11.5), ("e", 58, -15.5, 5.5, 5)], body_c)
         p.setPen(QPen(lc, 1.0))
-        p.setBrush(tooth_c)
-        for tx in (22, 33, 44, 56):
+        for i, tx in enumerate((22, 33, 44, 56)):
+            p.setBrush(gold_c if i >= 4 - gold_n else tooth_c)      # Lv4 起换金牙
             p.drawPath(poly([(tx - 3, 3), (tx, 10.5), (tx + 3, 3)]))
         p.setPen(Qt.NoPen)
         p.setBrush(lc)
@@ -1563,6 +1687,36 @@ class TeaPet(QWidget):
             p.setPen(QPen(lc, 1.4, Qt.SolidLine, Qt.RoundCap))
             p.drawLine(QPointF(30, -12.5), QPointF(36, -9))
             p.drawLine(QPointF(36, -14), QPointF(42, -10.5))
+
+        # Lv3 起：脸上一道刀疤
+        if lv >= 3:
+            p.setPen(QPen(QColor(226, 168, 140), 2.0, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(-14, 3), QPointF(2, 14))
+            p.setPen(QPen(QColor(120, 40, 36), 1.2, Qt.SolidLine, Qt.RoundCap))
+            for t_ in (0.3, 0.55, 0.8):
+                sx_, sy_ = -14 + 16 * t_, 3 + 11 * t_
+                p.drawLine(QPointF(sx_ - 2.2, sy_ - 2.2), QPointF(sx_ + 2.2, sy_ + 2.2))
+
+        # Lv2 起：红头巾，绕在眼睛后面的头上，脑后飘着两条带子
+        if lv >= 2:
+            band = QPainterPath(QPointF(-7, -24))
+            band.quadTo(QPointF(-23, -4), QPointF(-12, 17))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(lc, 8.4, Qt.SolidLine, Qt.RoundCap))
+            p.drawPath(band)
+            p.setPen(QPen(QColor(214, 46, 46), 5.4, Qt.SolidLine, Qt.RoundCap))
+            p.drawPath(band)
+            fl = math.sin(now * (9 if walking else 4)) * (5 if walking else 2.5)
+            for k_, (ex_, ey_) in enumerate(((-34, -34), (-38, -20))):
+                tail_ = QPainterPath(QPointF(-8, -25))
+                tail_.quadTo(QPointF(-22, -30 + fl * (1 - k_)), QPointF(ex_, ey_ + fl * (k_ + 0.5)))
+                p.setPen(QPen(lc, 5.6, Qt.SolidLine, Qt.RoundCap))
+                p.drawPath(tail_)
+                p.setPen(QPen(QColor(214, 46, 46), 3.2, Qt.SolidLine, Qt.RoundCap))
+                p.drawPath(tail_)
+            p.setPen(QPen(lc, 1.2))
+            p.setBrush(QColor(214, 46, 46))
+            p.drawEllipse(QPointF(-8, -25), 4, 3.6)
 
         # 眼睛：平时半睁眼不耐烦，生气时眼睑斜压、瞳孔缩小盯着你
         cur = self.cursor_local()
@@ -1627,6 +1781,42 @@ class TeaPet(QWidget):
                     path = QPainterPath(QPointF(ax * 3.2, ay * 10))
                     path.quadTo(ax * 3.2, ay * 3.2, ax * 10, ay * 3.2)
                     p.drawPath(path)
+            p.restore()
+
+        # Lv6：双眼泛红光
+        if lv >= 6:
+            for ex, ey in ((2, -21), (21, -22)):
+                g = QRadialGradient(QPointF(ex, ey), 17)
+                g.setColorAt(0, QColor(255, 60, 40, int(100 + 100 * rage)))
+                g.setColorAt(1, QColor(255, 60, 40, 0))
+                p.setPen(Qt.NoPen)
+                p.setBrush(g)
+                p.drawEllipse(QPointF(ex, ey), 17, 17)
+
+        # Lv5 起：戴王冠（Lv6 更大，镶红宝石）
+        if lv >= 5:
+            big = lv >= 6
+            cw, ch = (17, 17) if big else (14, 12)
+            p.save()
+            p.translate(10, -30)
+            p.rotate(-5)
+            pts = [(-cw, 0), (-cw, -ch), (-cw * 0.5, -ch * 0.45), (0, -ch * 1.2),
+                   (cw * 0.5, -ch * 0.45), (cw, -ch), (cw, 0)]
+            p.setPen(QPen(lc, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(gold_c)
+            p.drawPath(poly(pts))
+            p.setBrush(QColor(196, 138, 24))
+            p.drawRect(QRectF(-cw, -3.6, cw * 2, 3.6))
+            p.setPen(QPen(lc, 1.0))
+            p.setBrush(QColor(255, 236, 140))
+            for tx_, ty_ in ((-cw, -ch), (0, -ch * 1.2), (cw, -ch)):
+                p.drawEllipse(QPointF(tx_, ty_), 2.0, 2.0)
+            p.setBrush(QColor(220, 40, 56))
+            p.drawEllipse(QPointF(0, -ch * 0.5), 3.2 if big else 2.4, 3.2 if big else 2.4)
+            if big:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(255, 255, 255, 200))
+                p.drawEllipse(QPointF(-1, -ch * 0.5 - 1), 1.0, 1.0)
             p.restore()
         p.restore()  # head
         p.restore()  # body

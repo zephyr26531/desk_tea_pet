@@ -164,6 +164,74 @@ assert pet.leaves == 0 and pet.water == 0
 pet.pat()
 step(0.4)
 shot("09_poke")
+
+# ---- 5. 各等级形象：逐级截图，并检查最高级时浇茶、抢茶仍然正常
+for lv, (th, title) in enumerate(tea_pet.LEVELS, 1):
+    pet.xp = float(th)
+    pet.walk_goal, pet.idle_t, pet.px, pet.face_to = None, 99.0, 230.0, 1.0
+    step(0.6)
+    assert pet.level()[0] == lv
+    shot(f"lv{lv}_calm")
+    pet.angry_until = pet.now + 3
+    step(1.0)
+    shot(f"lv{lv}_angry")
+    pet.angry_until = 0
+    step(1.5)
+pet.xp = float(tea_pet.LEVELS[4][0] - 0.1)       # 差一点升到 Lv5：检查升级闪光
+pet.add_xp(1)
+step(0.3)
+shot("lv5_evolve")
+step(2)
+pet.xp = float(tea_pet.LEVELS[5][0])
+pet.act_add_tea("滇红")
+assert run_until_idle()
+pet.act_pour_water()
+assert run_until_idle()
+w0 = pet.waters
+pet.act_water_pet()
+assert run_until_idle(limit=30), "water pet stuck at lv6"
+assert pet.waters == w0 + 1, "lv6 croc was not hit by the tea"
+step(8)
+pet.act_pour_water()
+assert run_until_idle()
+pet.act_serve()
+assert run_until_idle()
+step(tea_pet.STEAL_SEC + 0.5)
+snap6 = False
+for _ in range(30 * 20):
+    step(1 / 30)
+    if pet.drink_k > 0.9 and not snap6:
+        snap6 = True
+        shot("lv6_steal")
+    if pet.script is None and pet.cup is None:
+        break
+assert snap6 and pet.cup is None, "lv6 croc failed to steal the tea"
+
+# ---- 6. 重置等级：先点「取消」不应有变化，再点「确定重置」回到 Lv1 并立即写入存档
+from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtWidgets import QMessageBox, QPushButton  # noqa: E402
+
+
+def click_in_dialog(text):
+    def _go():
+        box = app.activeModalWidget()
+        assert isinstance(box, QMessageBox), box
+        next(b for b in box.findChildren(QPushButton) if b.text() == text).click()
+    QTimer.singleShot(150, _go)
+
+
+assert pet.level()[0] == 6
+click_in_dialog("取消")
+pet.reset_level()
+assert pet.xp > 900, "cancel must not reset"
+click_in_dialog("确定重置")
+pet.reset_level()
+step(0.5)
+assert pet.xp == 0 and pet.level()[0] == 1
+import json
+with open(tea_pet.STATE_FILE, "r", encoding="utf-8") as f:
+    assert json.load(f)["xp"] == 0, "reset was not saved"
+shot("11_after_reset")
 pet.save_state()
 print("xp", round(pet.xp, 1), "level", pet.level())
 print("OK ->", out)
