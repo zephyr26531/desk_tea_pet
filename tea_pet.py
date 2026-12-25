@@ -156,7 +156,27 @@ def porcelain_grad(x0, x1):
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
+def icon_pixmap(size=64):
+    """托盘 / exe 图标：绿色圆底加一个「鳄」字。"""
+    k = size / 64.0
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.scale(k, k)
+    p.setPen(QPen(QColor(30, 66, 32), 3))
+    p.setBrush(QColor(84, 156, 70))
+    p.drawEllipse(4, 4, 56, 56)
+    p.setPen(QColor(255, 250, 235))
+    p.setFont(QFont("Microsoft YaHei", 26, QFont.Bold))
+    p.drawText(QRectF(0, 0, 64, 64), Qt.AlignCenter, "鳄")
+    p.end()
+    return pm
+
+
 def autostart_cmd():
+    if getattr(sys, "frozen", False):          # 打包后的 exe：直接启动自己
+        return f'"{sys.executable}"'
     exe = sys.executable
     w = os.path.join(os.path.dirname(exe), "pythonw.exe")
     if os.path.exists(w):
@@ -336,18 +356,7 @@ class TeaPet(QWidget):
 
     # ------------------------------------------------------------ tray / menu
     def make_icon(self):
-        pm = QPixmap(64, 64)
-        pm.fill(Qt.transparent)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(QPen(QColor(30, 66, 32), 3))
-        p.setBrush(QColor(84, 156, 70))
-        p.drawEllipse(4, 4, 56, 56)
-        p.setPen(QColor(255, 250, 235))
-        p.setFont(QFont("Microsoft YaHei", 26, QFont.Bold))
-        p.drawText(pm.rect(), Qt.AlignCenter, "鳄")
-        p.end()
-        return QIcon(pm)
+        return QIcon(icon_pixmap(64))
 
     def setup_tray(self):
         self.tray = QSystemTrayIcon(self.icon, self)

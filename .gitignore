@@ -17,3 +17,10 @@ selftest_out/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# 打包产物（exe 另行分发，不进仓库）
+.venv-build/
+build/
+dist/
+*.spec
+icon.ico
